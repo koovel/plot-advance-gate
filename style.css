@@ -1,0 +1,17 @@
+.plot-advance-gate-settings .pag-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0;
+}
+
+.plot-advance-gate-settings .pag-row input[type="number"] {
+    width: 78px;
+}
+
+.plot-advance-gate-settings small {
+    display: block;
+    margin-top: 6px;
+    line-height: 1.4;
+    opacity: 0.75;
+}

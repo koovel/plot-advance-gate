@@ -1,0 +1,13 @@
+{
+    "display_name": "推进闸门",
+    "loading_order": 50,
+    "generate_interceptor": "PlotAdvanceGate_interceptGeneration",
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "koove",
+    "version": "1.0.0",
+    "auto_update": false,
+    "description": "推进失败时不请求主 AI；成功时放行。读取 dm-regex 面板的 7 项徽章，面板未就绪时默认放行。"
+}
