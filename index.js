@@ -1,5 +1,6 @@
 // 推进闸门：在生成前等待 dm-regex 面板的 7 项徽章；失败 abort，成功放行。
-// 面板契约：.dm-status-badge[data-complete] + 面板根节点的 force-render 事件 + window.lastFetchedIdx 来源层。
+// 面板契约：面板可能在同源 iframe 内；读取其 document 里的 #main-app/.dm-status-badge，
+// 向该 document 的 #main-app 派发 force-render，来源层读该 iframe window 的 lastFetchedIdx。
 // 面板缺失/超时默认 fail-open，不影响普通聊天。
 import { extension_settings, getContext } from '../../../extensions.js';
 import { saveSettingsDebounced, eventSource, event_types } from '../../../../script.js';
@@ -58,11 +59,41 @@ function getMessageElement(messageId) {
     return document.querySelector(`#chat .mes[mesid="${Number(messageId)}"]`);
 }
 
-function findBadge(messageId) {
-    const local = getMessageElement(messageId)?.querySelector(BADGE_SELECTOR);
-    if (local) return local;
-    // 当前 dm-regex 把徽章挂在全局第一个 #main-app 的 header 上；本楼层没有时回退到全局。
-    return document.querySelector(BADGE_SELECTOR);
+function findBestPanelContext(messageId) {
+    const currentMessage = getMessageElement(messageId);
+    const currentFrames = currentMessage ? [...currentMessage.querySelectorAll('iframe')] : [];
+    const frames = currentFrames.length ? currentFrames : [...document.querySelectorAll('#chat iframe')];
+    let best = null;
+
+    for (const frame of frames) {
+        let doc;
+        try {
+            doc = frame.contentDocument;
+        } catch {
+            continue;
+        }
+        if (!doc) continue;
+
+        const root = doc.querySelector(PANEL_ROOT_SELECTOR);
+        const badge = doc.querySelector(BADGE_SELECTOR);
+        if (!root && !badge) continue;
+
+        const frameMesId = frame.closest('.mes')?.getAttribute('mesid') || null;
+        const score = (frameMesId === String(messageId) ? 100 : 0) + (badge ? 20 : 0) + (root ? 10 : 0);
+        if (!best || score > best.score) {
+            best = { doc, win: frame.contentWindow, root, badge, frame, mesId: frameMesId, kind: 'iframe', score };
+        }
+    }
+
+    if (!best) {
+        const root = document.querySelector(PANEL_ROOT_SELECTOR);
+        const badge = document.querySelector(BADGE_SELECTOR);
+        if (root || badge) {
+            best = { doc: document, win: window, root, badge, frame: null, mesId: null, kind: 'top', score: 0 };
+        }
+    }
+
+    return best;
 }
 
 function hasPlotData(message) {
@@ -106,10 +137,9 @@ function findPreviousUserIndex(chat, currentId) {
     return -1;
 }
 
-function readPanelSource() {
+function readPanelSource(context) {
     try {
-        const top = window.top || window;
-        const value = window.lastFetchedIdx ?? top.lastFetchedIdx;
+        const value = context?.win?.lastFetchedIdx ?? window.lastFetchedIdx ?? window.top?.lastFetchedIdx;
         const source = Number(value);
         return Number.isFinite(source) ? source : -1;
     } catch {
@@ -117,9 +147,8 @@ function readPanelSource() {
     }
 }
 
-function forcePanelRender(messageId) {
-    const messageElement = getMessageElement(messageId);
-    const panelRoot = messageElement?.querySelector(PANEL_ROOT_SELECTOR);
+function forcePanelRender(context) {
+    const panelRoot = context?.root || context?.doc?.querySelector(PANEL_ROOT_SELECTOR);
     if (!panelRoot) return false;
     try {
         panelRoot.dispatchEvent(new CustomEvent('force-render'));
@@ -130,13 +159,20 @@ function forcePanelRender(messageId) {
 }
 
 async function waitForBadge(messageId, deadline) {
-    const root = await waitFor(
-        () => getMessageElement(messageId)?.querySelector(PANEL_ROOT_SELECTOR) || null,
+    const rootContext = await waitFor(
+        () => {
+            const context = findBestPanelContext(messageId);
+            return context?.root ? context : null;
+        },
         Math.min(settings().plotWaitMs, remaining(deadline)),
     );
-    if (!root) return null;
+    if (!rootContext) {
+        log('panel root unavailable', messageId);
+        return null;
+    }
+    log('panel context', rootContext.kind, rootContext.mesId, 'source', readPanelSource(rootContext));
 
-    forcePanelRender(messageId);
+    forcePanelRender(rootContext);
     await new Promise(resolve => setTimeout(resolve, 150));
 
     let last = null;
@@ -144,20 +180,21 @@ async function waitForBadge(messageId, deadline) {
     const start = Date.now();
     while (Date.now() - start <= timeout) {
         if (state.chatKeyAtStart && currentChatKey() !== state.chatKeyAtStart) return null;
-        const badge = findBadge(messageId);
+        const context = findBestPanelContext(messageId) || rootContext;
+        const badge = context.doc.querySelector(BADGE_SELECTOR);
         if (badge) {
             const current = {
                 complete: badge.getAttribute('data-complete') || '',
                 failed: badge.getAttribute('data-failed') || '',
             };
             if (last && last.complete === current.complete && last.failed === current.failed) {
-                return { ...current, source: readPanelSource() };
+                return { ...current, source: readPanelSource(context) };
             }
             last = current;
         }
         await new Promise(resolve => setTimeout(resolve, 60));
     }
-    return last ? { ...last, source: readPanelSource() } : null;
+    return last ? { ...last, source: readPanelSource(findBestPanelContext(messageId) || rootContext) } : null;
 }
 
 function showBlockedToast() {
