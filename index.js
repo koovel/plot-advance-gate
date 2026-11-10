@@ -1,7 +1,5 @@
-// 推进闸门：在生成前等待 dm-regex 面板的 7 项徽章；失败 abort，成功放行。
-// 面板契约：面板可能在同源 iframe 内；读取其 document 里的 #main-app/.dm-status-badge，
-// 向该 document 的 #main-app 派发 force-render，来源层读该 iframe window 的 lastFetchedIdx。
-// 面板缺失/超时默认 fail-open，不影响普通聊天。
+// 推进闸门：AI 回复前，检查最新用户楼层的推进面板。
+// 有面板且成功 → 放行；有面板且失败 → 拦截；无面板 → 拦截。
 import { extension_settings, getContext } from '../../../extensions.js';
 import { saveSettingsDebounced, eventSource, event_types } from '../../../../script.js';
 
@@ -14,7 +12,6 @@ const DEFAULTS = Object.freeze({
     enabled: true,
     timeoutMs: 2500,
     plotWaitMs: 1000,
-    failOpen: true,
     notify: true,
     debug: false,
     skipGroups: true,
@@ -59,56 +56,6 @@ function getMessageElement(messageId) {
     return document.querySelector(`#chat .mes[mesid="${Number(messageId)}"]`);
 }
 
-function findBestPanelContext(messageId) {
-    const currentMessage = getMessageElement(messageId);
-    const currentFrames = currentMessage ? [...currentMessage.querySelectorAll('iframe')] : [];
-    const frames = currentFrames.length ? currentFrames : [...document.querySelectorAll('#chat iframe')];
-    let best = null;
-
-    for (const frame of frames) {
-        let doc;
-        try {
-            doc = frame.contentDocument;
-        } catch {
-            continue;
-        }
-        if (!doc) continue;
-
-        const root = doc.querySelector(PANEL_ROOT_SELECTOR);
-        const badge = doc.querySelector(BADGE_SELECTOR);
-        if (!root && !badge) continue;
-
-        const frameMesId = frame.closest('.mes')?.getAttribute('mesid') || null;
-        const score = (frameMesId === String(messageId) ? 100 : 0) + (badge ? 20 : 0) + (root ? 10 : 0);
-        if (!best || score > best.score) {
-            best = { doc, win: frame.contentWindow, root, badge, frame, mesId: frameMesId, kind: 'iframe', score };
-        }
-    }
-
-    if (!best) {
-        const root = document.querySelector(PANEL_ROOT_SELECTOR);
-        const badge = document.querySelector(BADGE_SELECTOR);
-        if (root || badge) {
-            best = { doc: document, win: window, root, badge, frame: null, mesId: null, kind: 'top', score: 0 };
-        }
-    }
-
-    return best;
-}
-
-function hasPlotData(message) {
-    if (!message) return false;
-    if (typeof message.qrf_plot === 'string' && message.qrf_plot.trim()) return true;
-    const tasks = message.qrf_plot_tasks;
-    if (typeof tasks === 'string') return tasks.trim().length > 0;
-    return !!tasks && typeof tasks === 'object' && Object.keys(tasks).length > 0;
-}
-
-function looksLikePlotTurn(message) {
-    const text = typeof message?.mes === 'string' ? message.mes : '';
-    return /<recall\b|<dm_plan\b|<dm_set\b|以下是用户的本轮输入|以上是用户的本轮输入|用户本轮输入|剧情任务/.test(text);
-}
-
 function isPlotChat(chat) {
     if (!Array.isArray(chat)) return false;
     return chat.slice(-6).some(message => message && (message.qrf_plot || message.qrf_plot_tasks || message.qrf_plot_preset));
@@ -129,50 +76,33 @@ async function waitFor(check, timeoutMs, intervalMs = 50) {
     return null;
 }
 
-function findPreviousUserIndex(chat, currentId) {
-    for (let i = currentId - 1; i >= 0; i--) {
-        const message = chat[i];
-        if (message?.is_user && !message.is_system) return i;
+function findPanelInMessage(messageId) {
+    const mesEl = getMessageElement(messageId);
+    if (!mesEl) return null;
+    for (const frame of mesEl.querySelectorAll('iframe')) {
+        let doc;
+        try { doc = frame.contentDocument; } catch { continue; }
+        if (!doc) continue;
+        const root = doc.querySelector(PANEL_ROOT_SELECTOR);
+        const badge = doc.querySelector(BADGE_SELECTOR);
+        if (root || badge) return { doc, root, badge };
     }
-    return -1;
+    return null;
 }
 
-function readPanelSource(context) {
-    try {
-        const value = context?.win?.lastFetchedIdx ?? window.lastFetchedIdx ?? window.top?.lastFetchedIdx;
-        const source = Number(value);
-        return Number.isFinite(source) ? source : -1;
-    } catch {
-        return -1;
-    }
-}
-
-function forcePanelRender(context) {
-    const panelRoot = context?.root || context?.doc?.querySelector(PANEL_ROOT_SELECTOR);
-    if (!panelRoot) return false;
-    try {
-        panelRoot.dispatchEvent(new CustomEvent('force-render'));
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-async function waitForBadge(messageId, deadline) {
-    const rootContext = await waitFor(
+async function waitForPanelBadge(messageId, deadline) {
+    const context = await waitFor(
         () => {
-            const context = findBestPanelContext(messageId);
-            return context?.root ? context : null;
+            const ctx = findPanelInMessage(messageId);
+            return ctx?.root ? ctx : null;
         },
         Math.min(settings().plotWaitMs, remaining(deadline)),
     );
-    if (!rootContext) {
-        log('panel root unavailable', messageId);
+    if (!context) {
+        log('no panel on latest user floor', messageId);
         return null;
     }
-    log('panel context', rootContext.kind, rootContext.mesId, 'source', readPanelSource(rootContext));
 
-    forcePanelRender(rootContext);
     await new Promise(resolve => setTimeout(resolve, 150));
 
     let last = null;
@@ -180,21 +110,21 @@ async function waitForBadge(messageId, deadline) {
     const start = Date.now();
     while (Date.now() - start <= timeout) {
         if (state.chatKeyAtStart && currentChatKey() !== state.chatKeyAtStart) return null;
-        const context = findBestPanelContext(messageId) || rootContext;
-        const badge = context.doc.querySelector(BADGE_SELECTOR);
+        const ctx = findPanelInMessage(messageId) || context;
+        const badge = ctx.doc.querySelector(BADGE_SELECTOR);
         if (badge) {
             const current = {
                 complete: badge.getAttribute('data-complete') || '',
                 failed: badge.getAttribute('data-failed') || '',
             };
             if (last && last.complete === current.complete && last.failed === current.failed) {
-                return { ...current, source: readPanelSource(context) };
+                return current;
             }
             last = current;
         }
         await new Promise(resolve => setTimeout(resolve, 60));
     }
-    return last ? { ...last, source: readPanelSource(findBestPanelContext(messageId) || rootContext) } : null;
+    return last;
 }
 
 function showBlockedToast() {
@@ -246,56 +176,32 @@ async function interceptGeneration(coreChat, contextSize, abort, type) {
         if (!message || !message.is_user || message.is_system) return;
         if (!isPendingFor(messageId)) return;
 
-        state.chatKeyAtStart = currentChatKey();
-        const deadline = Date.now() + Math.max(500, Number(config.timeoutMs) || DEFAULTS.timeoutMs);
-        const plotExpected = hasPlotData(message) || looksLikePlotTurn(message) || isPlotChat(context.chat);
-
-        if (!plotExpected) {
+        if (!isPlotChat(context.chat)) {
             state.pending = null;
             return;
         }
 
-        const result = await waitForBadge(messageId, deadline);
+        state.chatKeyAtStart = currentChatKey();
+        const deadline = Date.now() + (Number(config.plotWaitMs) || DEFAULTS.plotWaitMs) + Math.max(500, Number(config.timeoutMs) || DEFAULTS.timeoutMs);
+
+        const result = await waitForPanelBadge(messageId, deadline);
         state.pending = null;
 
         if (!result) {
-            log('panel badge unavailable, fail-open', messageId);
-            if (!config.failOpen) abort(true);
-            return;
-        }
-
-        const mode = localStorage.getItem('st_scenario_fetch_mode_v1') || 'basic';
-        const previousUserId = findPreviousUserIndex(context.chat, messageId);
-        const sourceUsable =
-            result.source >= 0 &&
-            (result.source === messageId || result.source === previousUserId) &&
-            !(mode === 'precise' && result.source !== messageId);
-
-        if (!sourceUsable) {
-            log('panel source not usable, fail-open', {
-                messageId,
-                source: result.source,
-                previousUserId,
-                mode,
-            });
-            if (!config.failOpen) abort(true);
-            return;
-        }
-
-        if (result.complete === '0') {
-            log('blocked', messageId, result.failed, result.source);
+            log('no panel/badge, blocked', messageId);
             showBlockedToast();
             abort(true);
             return;
         }
 
         if (result.complete === '1') {
-            log('allowed', messageId, result.source);
+            log('allowed', messageId);
             return;
         }
 
-        log('unknown badge state, fail-open', messageId, result.complete, result.source);
-        if (!config.failOpen) abort(true);
+        log('blocked', messageId, result.complete, result.failed);
+        showBlockedToast();
+        abort(true);
     } catch (error) {
         log('gate error, fail-open', error);
     }
@@ -325,10 +231,6 @@ function initSettingsUI() {
                         <input id="pag-enabled" type="checkbox">
                         <span>推进失败时不请求 AI</span>
                     </label>
-                    <label class="checkbox_label" for="pag-fail-open">
-                        <input id="pag-fail-open" type="checkbox">
-                        <span>面板未就绪时放行（推荐）</span>
-                    </label>
                     <label class="checkbox_label" for="pag-notify">
                         <input id="pag-notify" type="checkbox">
                         <span>拦截时提示</span>
@@ -338,16 +240,16 @@ function initSettingsUI() {
                         <span>调试日志</span>
                     </label>
                     <div class="pag-row">
-                        <span>等待上限</span>
-                        <input id="pag-timeout" type="number" min="500" max="10000" step="100">
-                        <span>ms</span>
-                    </div>
-                    <div class="pag-row">
                         <span>等面板出现</span>
                         <input id="pag-plot-wait" type="number" min="0" max="5000" step="100">
                         <span>ms</span>
                     </div>
-                    <small>只在普通发送、当前楼层是剧情回合（当前或上一层有 qrf_plot，或带剧情输入特征）时生效；读取 dm-regex 面板的 7 项徽章和来源层（lastFetchedIdx），失败则跳过本次主 AI 请求。</small>
+                    <div class="pag-row">
+                        <span>等徽章稳定</span>
+                        <input id="pag-timeout" type="number" min="500" max="10000" step="100">
+                        <span>ms</span>
+                    </div>
+                    <small>剧情聊天中，AI 回复前检查最新用户楼层的推进面板：无面板或推进失败则拦截，推进成功则放行。</small>
                 </div>
             </div>
         </div>`;
@@ -355,10 +257,6 @@ function initSettingsUI() {
 
     $('#pag-enabled').prop('checked', !!config.enabled).on('change', function () {
         config.enabled = this.checked;
-        saveSettingsDebounced();
-    });
-    $('#pag-fail-open').prop('checked', !!config.failOpen).on('change', function () {
-        config.failOpen = this.checked;
         saveSettingsDebounced();
     });
     $('#pag-notify').prop('checked', !!config.notify).on('change', function () {

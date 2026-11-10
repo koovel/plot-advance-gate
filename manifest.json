@@ -9,5 +9,5 @@
     "author": "koove",
     "version": "1.0.0",
     "auto_update": false,
-    "description": "推进失败时不请求主 AI；成功时放行。读取 dm-regex 面板的 7 项徽章，面板未就绪时默认放行。"
+    "description": "剧情聊天中，AI 回复前检查最新用户楼层的推进面板：无面板或推进失败则拦截（不请求 AI、不产生回复），推进成功则放行。"
 }
