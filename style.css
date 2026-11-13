@@ -9,9 +9,136 @@
     width: 78px;
 }
 
+.plot-advance-gate-settings.pag-off .inline-drawer-content > :not(:first-child) {
+    opacity: 0.55;
+}
+
+.plot-advance-gate-settings .pag-help-toggle {
+    margin-left: 2px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0.6;
+    flex: 0 0 auto;
+}
+
+.plot-advance-gate-settings .pag-help-toggle:hover,
+.plot-advance-gate-settings .pag-help-toggle.pag-help-open {
+    opacity: 1;
+}
+
 .plot-advance-gate-settings small {
     display: block;
     margin-top: 6px;
     line-height: 1.4;
     opacity: 0.75;
+}
+
+.plot-advance-gate-settings .pag-help {
+    display: none;
+}
+
+.plot-advance-gate-settings .pag-help.pag-help-show {
+    display: block;
+}
+
+/* 自动全流程重roll进行中的常驻状态条，样式对齐红戳的底部状态条 */
+.pag-reroll-bar {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2147482390;
+    display: none;
+    align-items: center;
+    gap: 10px;
+    max-width: min(760px, calc(100vw - 24px));
+    padding: 9px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(247, 236, 220, 0.18);
+    background: rgba(20, 18, 16, 0.94);
+    color: #f3eadb;
+    font: 12.5px/1.5 system-ui, "Microsoft YaHei", sans-serif;
+    box-shadow: 0 14px 34px -18px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    backdrop-filter: blur(8px);
+}
+
+.pag-reroll-bar[data-tone="busy"] {
+    border-color: rgba(212, 162, 76, 0.5);
+}
+
+.pag-reroll-bar[data-tone="ok"] {
+    border-color: rgba(83, 160, 120, 0.55);
+}
+
+.pag-reroll-bar[data-tone="error"] {
+    border-color: rgba(200, 57, 47, 0.65);
+}
+
+.pag-reroll-dot {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #d4a24c;
+    box-shadow: 0 0 0 3px rgba(212, 162, 76, 0.16);
+}
+
+.pag-reroll-bar[data-tone="ok"] .pag-reroll-dot {
+    background: #53a078;
+    box-shadow: 0 0 0 3px rgba(83, 160, 120, 0.16);
+}
+
+.pag-reroll-bar[data-tone="error"] .pag-reroll-dot {
+    background: #c8392f;
+    box-shadow: 0 0 0 3px rgba(200, 57, 47, 0.16);
+}
+
+.pag-reroll-bar[data-tone="info"] .pag-reroll-dot {
+    background: #9e968a;
+    box-shadow: none;
+}
+
+.pag-reroll-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.pag-reroll-abort {
+    flex: 0 0 auto;
+    border: 1px solid rgba(200, 57, 47, 0.55);
+    background: rgba(200, 57, 47, 0.18);
+    color: #ffd9d2;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.2;
+    padding: 4px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+}
+
+.pag-reroll-abort:hover {
+    background: rgba(200, 57, 47, 0.32);
+}
+
+.pag-reroll-abort:focus-visible {
+    outline: 2px solid rgba(247, 217, 166, 0.7);
+    outline-offset: 1px;
+}
+
+@media (max-width: 640px) {
+    .pag-reroll-bar {
+        font-size: 12px;
+        padding: 9px 10px;
+        max-width: calc(100vw - 16px);
+    }
 }

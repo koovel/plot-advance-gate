@@ -7,7 +7,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "koove",
-    "version": "1.0.0",
+    "version": "1.3.2",
     "auto_update": false,
-    "description": "剧情聊天中，AI 回复前检查最新用户楼层的推进面板：无面板或推进失败则拦截（不请求 AI、不产生回复），推进成功则放行。"
+    "description": "剧情聊天中，AI 回复前检查最新用户楼层的推进面板：无面板或推进失败则拦截（不请求 AI、不产生回复），推进成功则放行。可选拦截后自动调用重roll助手全流程重roll（带次数上限，可中途中止）；总开关关闭后扩展完全不介入。"
 }
