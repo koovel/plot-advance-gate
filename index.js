@@ -2,7 +2,7 @@
 // 有面板且成功 → 放行；有面板且失败 → 拦截；无面板 → 拦截。
 // 拦截后可调用重roll助手（V3.2+）的全流程重roll自动重试，次数按条计数、有上限。
 import { extension_settings, getContext } from '../../../extensions.js';
-import { saveSettingsDebounced, eventSource, event_types } from '../../../../script.js';
+import { saveSettingsDebounced, eventSource, event_types, stopGeneration } from '../../../../script.js';
 
 const SETTINGS_KEY = 'plotAdvanceGate';
 const BADGE_SELECTOR = '.dm-status-badge[data-complete]';
@@ -244,10 +244,10 @@ function maybeAutoReroll(messageId, reason) {
 
     const existing = rerollRecordFor(messageId);
     if (existing?.cancelled) {
+        // 中止是终态：cancelled 记录保留为墓碑，任何迟到事件都不能再开新链
         log('reroll cancelled by user');
-        state.reroll = null;
         refreshRerollUi();
-        showRerollBar('info', '已中止自动全流程重roll，已拦截，请手动处理', 6000);
+        showRerollBar('info', '已中止自动全流程重roll，AI 已交还给你，请手动处理', 6000);
         return;
     }
     const used = existing?.used || 0;
@@ -288,11 +288,23 @@ function isGeneratingNow() {
     return stopVisible || sendHidden;
 }
 
+// 与酒馆原生停止按钮同一入口（script.js 的 stopGeneration）
+function stopLiveGeneration() {
+    if (!isGeneratingNow()) return false;
+    try {
+        return stopGeneration() === true;
+    } catch (error) {
+        log('stop generation failed', error);
+        return false;
+    }
+}
+
 async function runAutoReroll(api, chatKey, max) {
     try {
         const start = Date.now();
         while (isGeneratingNow()) {
             if (!settings().enabled || !settings().autoReroll) return;
+            if (state.reroll?.cancelled) return;
             if (currentChatKey() !== chatKey) return;
             if (Date.now() - start > 5000) {
                 notifyReroll('生成状态未结束，取消自动重roll', 'warning');
@@ -367,7 +379,7 @@ function ensureRerollBar() {
     abortBtn.setAttribute('type', 'button');
     abortBtn.className = 'pag-reroll-abort';
     abortBtn.textContent = '中止';
-    abortBtn.title = '中止自动全流程重roll：当前这次仍会完成，若再失败将不再重试';
+    abortBtn.title = '立即停止当前生成和剩余重roll，把 AI 交还给你';
     abortBtn.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -452,17 +464,38 @@ function refreshRerollUi() {
     showRerollBar('busy', `第 ${record.messageId} 层${rerollReasonText(record.reason)}，自动全流程重roll中（${phase}）`, 0);
 }
 
-function abortRerollChain() {
+function abortRerollChain({ alreadyStopped = false } = {}) {
     const record = state.reroll;
     if (!record || record.chatKey !== currentChatKey() || record.cancelled) return;
     record.cancelled = true;
-    log('reroll aborted by user', record.used);
+
+    // 助手 V3.4+：取消待发送定时器并停在发送前；旧版只能由拦截器吞掉迟到的自动发送
+    let helperAborted = false;
+    let helperResult = null;
+    try {
+        const api = window.RerollHelper;
+        if (api && typeof api.abort === 'function') {
+            helperResult = api.abort();
+            helperAborted = helperResult !== false;
+            // 'sent'：自动发送已点出、MESSAGE_SENT 可能还在存档后路上，保留重发标记，
+            // 让拦截器把这次迟到生成当作本链收尾吞掉，绝不再触发重roll
+            if (helperAborted && helperResult !== 'sent') record.awaitResend = false;
+        }
+    } catch (error) {
+        log('helper abort error', error);
+    }
+
+    for (const cancel of [...state.waitCancels]) {
+        try { cancel(); } catch { /* noop */ }
+    }
+    state.waitCancels.clear();
+
+    const stopped = alreadyStopped ? true : stopLiveGeneration();
+    log('reroll aborted by user', record.used, { helperResult, stopped });
     refreshRerollUi();
     showRerollBar(
         'info',
-        record.used > 0
-            ? '已中止自动全流程重roll：当前这次仍会完成，若再失败将不再自动重roll'
-            : '已中止自动全流程重roll：本次不再重roll',
+        '已中止自动全流程重roll：剩余次数作废，AI 已交还给你，请手动处理',
         6000,
     );
 }
@@ -509,6 +542,16 @@ function onChatChanged() {
     log('chat changed', state.chatKey);
 }
 
+function onGenerationStopped() {
+    const record = state.reroll;
+    if (!record || record.cancelled) return;
+    if (record.chatKey !== currentChatKey()) return;
+    // 只处理重roll已发出后的真实生成；助手发送前的内部流程没有生成，避免被其他扩展的 stop 误伤
+    if (record.awaitResend || record.used <= 0) return;
+    log('generation stopped by user, abort reroll chain');
+    abortRerollChain({ alreadyStopped: true });
+}
+
 async function interceptGeneration(coreChat, contextSize, abort, type) {
     const config = settings();
     if (!config.enabled) return;
@@ -524,6 +567,17 @@ async function interceptGeneration(coreChat, contextSize, abort, type) {
         if (!message || !message.is_user || message.is_system) return;
         if (!isPendingFor(messageId)) return;
 
+        // 已中止链的迟到生成（旧版助手的自动重发、发送在途竞态）：静默拦下，绝不再开新链
+        const cancelledRecord = rerollRecordFor(messageId);
+        if (cancelledRecord?.cancelled) {
+            log('cancelled chain generation blocked', messageId);
+            // 这次迟到生成已被消费：下一次发送按全新尝试处理，墓碑保留到那次发送再清除
+            cancelledRecord.awaitResend = false;
+            state.pending = null;
+            abort(true);
+            return;
+        }
+
         if (!isPlotChat(context.chat)) {
             state.pending = null;
             return;
@@ -532,6 +586,13 @@ async function interceptGeneration(coreChat, contextSize, abort, type) {
         state.chatKeyAtStart = currentChatKey();
         const result = await waitForPanelBadge(messageId);
         state.pending = null;
+
+        // 等待期间用户点了中止：中止结论优先于面板判定与总开关
+        if (rerollRecordFor(messageId)?.cancelled) {
+            log('abort won over gate verdict', messageId);
+            abort(true);
+            return;
+        }
         if (!settings().enabled) return;
 
         if (!result) {
@@ -618,7 +679,7 @@ function initSettingsUI() {
                         <span>次</span>
                         <button type="button" id="pag-help-toggle" class="pag-help-toggle" title="显示说明">!</button>
                     </div>
-                    <small id="pag-help" class="pag-help">剧情聊天中，AI 回复前检查最新用户楼层的推进面板：无面板或推进失败则拦截，推进成功则放行。开启自动重roll后，拦截会调用重roll助手的全流程重roll自动重试，次数用尽后停留拦截。关闭“启用推进闸门”后扩展完全不介入。</small>
+                    <small id="pag-help" class="pag-help">剧情聊天中，AI 回复前检查最新用户楼层的推进面板：无面板或推进失败则拦截，推进成功则放行。开启自动重roll后，拦截会调用重roll助手的全流程重roll自动重试，次数用尽后停留拦截。重roll期间可点状态条上的「中止」：立即停止当前生成、作废剩余次数并把 AI 交还给你；中止后下一次手动发送仍按本规则检查面板。关闭“启用推进闸门”后扩展完全不介入。</small>
                 </div>
             </div>
         </div>`;
@@ -691,6 +752,7 @@ function updateSettingsAvailability() {
 const gateListeners = [
     [event_types.MESSAGE_SENT, onMessageSent],
     [event_types.CHAT_CHANGED, onChatChanged],
+    [event_types.GENERATION_STOPPED, onGenerationStopped],
 ];
 
 function attachGateListeners() {
